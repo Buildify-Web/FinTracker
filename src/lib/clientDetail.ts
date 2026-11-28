@@ -1,4 +1,5 @@
 import { query, queryOne } from './db';
+import { NEXT_DATE_SQL } from './subscriptionSql';
 
 // Everything behind one client's detail page. A client and its project are one thing in the app, so the id is the project's.
 // The margin pieces use exactly the same rules as getProjectFinances, so this adds up to the number on the client card.
@@ -22,7 +23,8 @@ export type ClientDetail = {
     gstin: string | null;
     payment_terms_days: number | null;
   };
-  invoices: { id: string; number: string; total: number; balance: number; issue_date: string; due_date: string; status: string; paid_date: string | null; part_label: string | null; days_overdue: number }[];
+  invoices: { id: string; number: string; total: number; balance: number; issue_date: string; due_date: string; status: string; paid_date: string | null; part_label: string | null; days_overdue: number; subscription_id: string | null }[];
+  subscriptions: { id: string; name: string; amount: number; frequency: 'monthly' | 'yearly'; next_date: string; active: boolean }[];
   /** Money-out payments in a "direct" category tagged to this client: the real project costs. */
   costs: { id: string; date: string; amount: number; note: string | null; category: string }[];
   /** Team members' monthly cost, by their share of this client. */
@@ -44,11 +46,11 @@ export async function getClientDetail(id: string): Promise<ClientDetail | null> 
   );
   if (!p) return null;
 
-  const [invoices, costs, team, bills, monthly] = await Promise.all([
+  const [invoices, costs, team, bills, monthly, subscriptions] = await Promise.all([
     query<any>(
-      `SELECT id, number, amount, advance_paid, issue_date, due_date, status, paid_date, part_label,
+      `SELECT id, number, amount, advance_paid, issue_date, due_date, status, paid_date, part_label, subscription_id,
          GREATEST(0, (current_date - due_date))::int AS days_overdue
-       FROM invoices WHERE project_id = $1 AND status != 'void' ORDER BY issue_date DESC, created_at DESC`,
+       FROM invoices WHERE project_id = $1 ORDER BY issue_date DESC, created_at DESC`,
       [id]
     ),
     query<any>(
@@ -78,12 +80,14 @@ export async function getClientDetail(id: string): Promise<ClientDetail | null> 
            WHERE t.project_id = $1 AND t.direction = 'out' AND c.type = 'direct' GROUP BY 1
        ) x GROUP BY m ORDER BY m`,
       [id]
-    )
+    ),
+    query<any>(`SELECT s.id, s.name, s.amount, s.frequency, s.active, ${NEXT_DATE_SQL} AS next_date FROM subscriptions s WHERE s.project_id = $1 ORDER BY s.active DESC, s.created_at`, [id])
   ]);
 
   return {
     project: { ...p, budget: n(p.budget), prior_paid: n(p.prior_paid) },
-    invoices: invoices.map((i) => ({ id: i.id, number: i.number, total: n(i.amount) + n(i.advance_paid), balance: n(i.amount), issue_date: i.issue_date, due_date: i.due_date, status: i.status, paid_date: i.paid_date, part_label: i.part_label, days_overdue: i.days_overdue })),
+    invoices: invoices.map((i) => ({ id: i.id, number: i.number, total: n(i.amount) + n(i.advance_paid), balance: n(i.amount), issue_date: i.issue_date, due_date: i.due_date, status: i.status, paid_date: i.paid_date, part_label: i.part_label, days_overdue: i.days_overdue, subscription_id: i.subscription_id })),
+    subscriptions: subscriptions.map((s) => ({ ...s, amount: n(s.amount) })),
     costs: costs.map((c) => ({ id: c.id, date: c.date, amount: n(c.amount), note: c.note, category: c.category })),
     team: team.map((t) => ({ name: t.person_name, role: t.role, monthly: n(t.monthly_cost), pct: n(t.pct), cost: n(t.cost) })),
     bills: bills.map((b) => ({ id: b.id, vendor: b.vendor, amount: n(b.amount), paid: n(b.paid_amount), due_date: b.due_date, status: b.status, category: b.category })),

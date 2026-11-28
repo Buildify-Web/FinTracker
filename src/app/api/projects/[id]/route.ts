@@ -8,16 +8,6 @@ const STATUSES = ['active', 'paused', 'done'];
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await req.json();
-  // "X was already paid before this app": only changes what is left to invoice, never cash or income.
-  if (body.action === 'set_prior_paid') {
-    const amount = Math.round(Number(body.prior_paid) * 100) / 100;
-    if (!Number.isFinite(amount) || amount < 0) return NextResponse.json({ error: 'Enter an amount of zero or more.' }, { status: 400 });
-    const cur = await query<{ budget: string }>('SELECT budget FROM projects WHERE id = $1', [id]);
-    if (!cur.length) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
-    if (Number(cur[0].budget) > 0 && amount > Number(cur[0].budget)) return NextResponse.json({ error: 'That is more than the whole project budget.' }, { status: 400 });
-    const row = await query('UPDATE projects SET prior_paid = $2 WHERE id = $1 RETURNING *', [id, amount]);
-    return NextResponse.json({ project: row[0] });
-  }
   const { client_id, service_line, budget, status, start_date, end_date, description, contact_name, contact_phone, contact_email, billing_address, gstin, payment_terms_days, prior_paid } = body;
   if (!service_line?.trim()) return NextResponse.json({ error: 'A project name is required.' }, { status: 400 });
   if (status && !STATUSES.includes(status)) return NextResponse.json({ error: 'Unknown status.' }, { status: 400 });

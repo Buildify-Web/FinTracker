@@ -326,7 +326,7 @@ export async function getInvoices(openOnly = false) {
     `SELECT iv.*, cl.name AS client_name,
        GREATEST(0, (current_date - iv.due_date))::int AS days_overdue
      FROM invoices iv LEFT JOIN clients cl ON cl.id = iv.client_id
-     ${openOnly ? "WHERE iv.status != 'paid'" : ''}
+     ${openOnly ? "WHERE iv.status NOT IN ('paid','void')" : ''}
      ORDER BY iv.due_date DESC`
   );
 }
@@ -341,7 +341,7 @@ export async function getAgingBuckets() {
          ELSE '90+'
        END AS bucket,
        SUM(amount) AS total
-     FROM invoices WHERE status != 'paid'
+     FROM invoices WHERE status NOT IN ('paid','void')
      GROUP BY bucket`
   );
   const buckets: Record<string, number> = { '0-30': 0, '31-60': 0, '61-90': 0, '90+': 0 };
@@ -353,7 +353,7 @@ export async function getOutstandingByClient() {
   return query<{ name: string; total: string }>(
     `SELECT cl.name, SUM(iv.amount) AS total
      FROM invoices iv JOIN clients cl ON cl.id = iv.client_id
-     WHERE iv.status != 'paid'
+     WHERE iv.status NOT IN ('paid','void')
      GROUP BY cl.name ORDER BY total DESC`
   );
 }
@@ -369,7 +369,7 @@ export async function getAvgDaysToPayByClient(): Promise<Map<string, number>> {
 }
 
 export async function getDSO(): Promise<number> {
-  const rec = await queryOne<{ total: string }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM invoices WHERE status != 'paid'`);
+  const rec = await queryOne<{ total: string }>(`SELECT COALESCE(SUM(amount), 0) AS total FROM invoices WHERE status NOT IN ('paid','void')`);
   const rev = await queryOne<{ total: string }>(
     `SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE direction = 'in' AND transfer_id IS NULL AND date >= current_date - interval '90 days'`
   );
@@ -713,7 +713,7 @@ export async function getSavedPayrollPlan(ym: string): Promise<Record<string, nu
 // How much of each project has been invoiced so far (voided invoices don't count), for part-payment invoices.
 export async function getProjectBilled(): Promise<Record<string, number>> {
   const rows = await query<{ project_id: string; billed: string }>(
-    `SELECT project_id, SUM(amount + advance_paid) AS billed FROM invoices WHERE project_id IS NOT NULL AND status != 'void' GROUP BY project_id`
+    `SELECT project_id, SUM(amount + advance_paid) AS billed FROM invoices WHERE project_id IS NOT NULL AND status != 'void' AND subscription_id IS NULL GROUP BY project_id`
   );
   return Object.fromEntries(rows.map((r) => [r.project_id, parseFloat(r.billed)]));
 }
@@ -739,7 +739,7 @@ async function getAlertsUncached(): Promise<Alert[]> {
       `SELECT iv.id, iv.number, cl.name AS client_name, iv.amount,
          GREATEST(0, (current_date - iv.due_date))::int AS days_overdue
        FROM invoices iv LEFT JOIN clients cl ON cl.id = iv.client_id
-       WHERE iv.status != 'paid' AND iv.due_date < current_date`
+       WHERE iv.status NOT IN ('paid','void') AND iv.due_date < current_date`
     ),
     getProjectFinances(),
     query<{ id: string; service_line: string; client_name: string | null; status: string }>(

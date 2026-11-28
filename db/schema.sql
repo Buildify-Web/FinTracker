@@ -368,3 +368,20 @@ DO $$ BEGIN
 EXCEPTION WHEN unique_violation THEN
   RAISE NOTICE 'accounts have duplicate names; unique index skipped';
 END $$;
+
+-- ---------- Client subscriptions ----------
+-- A monthly or yearly fee on top of the project budget. Each period is invoiced automatically. `periods_billed` counts the
+-- invoices made, and the next one is always start_date + that many periods, so month ends don't drift (31 Jan, 28 Feb, 31 Mar).
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+  frequency TEXT NOT NULL CHECK (frequency IN ('monthly','yearly')),
+  start_date DATE NOT NULL,
+  periods_billed INT NOT NULL DEFAULT 0,
+  active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Subscription invoices never use up the project budget.
+ALTER TABLE invoices ADD COLUMN IF NOT EXISTS subscription_id UUID REFERENCES subscriptions(id) ON DELETE SET NULL;

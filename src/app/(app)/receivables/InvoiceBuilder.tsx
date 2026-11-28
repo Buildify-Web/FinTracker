@@ -7,7 +7,7 @@ import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/Field';
 import InvoiceSheet from '@/components/invoice/InvoiceSheet';
-import { computeTotals, type BillTo, type InvoiceDoc, type InvoiceItem, type InvoiceProfile } from '@/lib/invoiceTypes';
+import { computeTotals, type BillTo, type InvoiceDoc, type InvoiceItem, type InvoiceProfile, type InvoiceSubscription } from '@/lib/invoiceTypes';
 import { fmtMoney } from '@/lib/format';
 import { suggestMilestone } from '@/lib/milestones';
 import type { Client, Project } from '@/lib/queries';
@@ -32,8 +32,6 @@ function billToOf(client: Client | undefined, project: Project | undefined): Bil
 const FALLBACK_PAYMENT_TERMS = 'Please pay by UPI or bank transfer using the details on this invoice, and quote the invoice number as the reference.';
 const FALLBACK_TERMS = 'Work on the next stage continues once this payment is received. Payments received after the due date may delay delivery. All amounts are in Indian Rupees (INR).';
 
-const r2 = (n: number) => Math.round(n * 100) / 100;
-
 type Props = {
   clients: Client[];
   projects: Project[];
@@ -44,11 +42,13 @@ type Props = {
   billed: Record<string, number>;
   projectId?: string;
   editing?: InvoiceDoc;
+  /** Active subscriptions per project id. */
+  subscriptions: Record<string, InvoiceSubscription[]>;
 };
 
 // Pick a project and the client's billing details fill in; add line items, terms, and save.
 // The sheet on the right is the real invoice, updating as you type.
-export default function InvoiceBuilder({ clients, projects, profile, today, suggestedNumber, billed, projectId, editing }: Props) {
+export default function InvoiceBuilder({ clients, projects, profile, today, suggestedNumber, billed, projectId, editing, subscriptions }: Props) {
   const router = useRouter();
   const startProject = projects.find((p) => p.id === (editing?.project_id ?? projectId));
   const startClient = clients.find((c) => c.id === (editing?.client_id ?? startProject?.client_id));
@@ -87,9 +87,6 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
   const [partLabel, setPartLabel] = useState(editing?.part_label ?? startSuggest?.label ?? '');
   const [partMode, setPartMode] = useState<'pct' | 'amt'>(editing?.project_total != null ? 'amt' : 'pct');
   const [partVal, setPartVal] = useState(editing?.project_total != null ? String(ownTotal) : startSuggest ? String(startSuggest.pct) : '');
-  // Money received on this project before this app (not in the books). Saved on the project, so every later invoice knows.
-  const [priorMode, setPriorMode] = useState<'pct' | 'amt'>('pct');
-  const [priorVal, setPriorVal] = useState(startPrior > 0 ? (startTotal > 0 ? String(Math.round((startPrior / startTotal) * 1000) / 10) : String(startPrior)) : '');
   // Once a milestone is typed by hand, stop re-suggesting over it.
   const [touched, setTouched] = useState(!!editing);
   const [advanceDate, setAdvanceDate] = useState(editing?.advance_date ?? today);
@@ -104,7 +101,8 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
 
   const billedBefore = Math.max(0, (projId ? billed[projId] ?? 0 : 0) - ownTotal);
   const projTotalNum = Number(projectTotal) || 0;
-  const priorAmt = Math.max(0, priorMode === 'pct' ? r2((projTotalNum * (Number(priorVal) || 0)) / 100) : Number(priorVal) || 0);
+  // Budget and "paid before this app" belong to the client; the invoice only reads them.
+  const priorAmt = Number(projects.find((p) => p.id === projId)?.prior_paid) || 0;
   const settledBefore = priorAmt + billedBefore;
   const remainingBefore = Math.max(0, projTotalNum - settledBefore);
 
@@ -147,8 +145,6 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
       if (!profile.default_terms_label) setTermsLabel(dueLabel(c.payment_terms_days));
     }
     setProjectTotal(total ? String(total) : '');
-    setPriorMode('pct');
-    setPriorVal(prior > 0 ? (total > 0 ? String(Math.round((prior / total) * 1000) / 10) : String(prior)) : '');
     setTouched(false);
     if (p && total > 0) {
       setPartOn(true);
@@ -156,18 +152,6 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
     } else if (p && items.length === 1 && !items[0].description && !items[0].rate) {
       // Only seed the first line while it's still blank, never over what's been typed.
       setItems([{ description: p.description?.trim() || p.service_line, qty: '1', rate: '' }]);
-    }
-  }
-
-  // Changing "paid before this app" moves what is left, so the suggested slice follows, unless you've set it yourself.
-  function changePrior(patch: { mode?: 'pct' | 'amt'; val?: string }) {
-    const mode = patch.mode ?? priorMode;
-    const val = patch.val ?? priorVal;
-    if (patch.mode) setPriorMode(mode);
-    if (patch.val !== undefined) setPriorVal(val);
-    if (!touched && projTotalNum > 0) {
-      const amt = Math.max(0, mode === 'pct' ? r2((projTotalNum * (Number(val) || 0)) / 100) : Number(val) || 0);
-      suggest(projTotalNum, amt + billedBefore);
     }
   }
 
@@ -197,7 +181,8 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
       project_total: partOn && projTotalNum > 0 ? projTotalNum : null,
       part_label: partOn ? partLabel : '',
       prior_billed: billedBefore,
-      prior_paid: partOn ? priorAmt : 0
+      prior_paid: partOn ? priorAmt : 0,
+      subscriptions: subscriptions[projId] ?? []
     }),
     // numericItems is derived from items
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,16 +210,6 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
       project_total: partOn && projTotalNum > 0 ? projTotalNum : null,
       part_label: partOn ? partLabel.trim() : ''
     };
-    // "Paid before this app" belongs to the project, so every later invoice (and the client page) knows it.
-    const proj = projects.find((x) => x.id === projId);
-    if (proj && partOn && Math.abs(priorAmt - (Number(proj.prior_paid) || 0)) > 0.004) {
-      const pr = await fetch(`/api/projects/${proj.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'set_prior_paid', prior_paid: priorAmt }) });
-      if (!pr.ok) {
-        setBusy(false);
-        setError((await pr.json().catch(() => ({}))).error || 'Could not save what was paid before.');
-        return;
-      }
-    }
     const res = await fetch(editing ? `/api/invoices/${editing.id}` : '/api/invoices', { method: editing ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -291,38 +266,24 @@ export default function InvoiceBuilder({ clients, projects, profile, today, sugg
         </label>
         {partOn && (
           <>
-            <Field label="Project total (₹)">
-              <input type="number" min={0} value={projectTotal} onChange={(e) => applyPart({ total: e.target.value })} className="input font-mono" />
-            </Field>
             <Field label="Milestone name">
               <input value={partLabel} onChange={(e) => applyPart({ label: e.target.value })} placeholder="e.g. Kick-off" className="input" />
             </Field>
-            <div className="col-span-2 rounded-xl border border-dashed border-border px-3.5 py-3">
-              <div className="text-[12.5px] font-semibold">Already paid before this app?</div>
-              <p className="mt-0.5 text-[11.5px] text-muted">For older clients: money you received outside these books. It does not count as income or cash. It only reduces what is left to invoice.</p>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <input type="number" min={0} value={priorVal} onChange={(e) => changePrior({ val: e.target.value })} placeholder={priorMode === 'pct' ? 'e.g. 70' : 'e.g. 21000'} className="input font-mono !w-32" aria-label="Paid before this app" />
-                {(['pct', 'amt'] as const).map((m) => (
-                  <Button
-                    key={m}
-                    type="button"
-                    size="sm"
-                    variant={priorMode === m ? 'default' : 'outline'}
-                    onClick={() => changePrior({ mode: m, val: m === 'amt' ? String(priorAmt || '') : projTotalNum ? String(Math.round((priorAmt / projTotalNum) * 1000) / 10 || '') : '' })}
-                  >
-                    {m === 'pct' ? '%' : '₹'}
-                  </Button>
-                ))}
-                {priorAmt > 0 && <span className="text-[12.5px] text-muted">= <span className="font-mono font-semibold text-fg">{fmtMoney(priorAmt)}</span> of {fmtMoney(projTotalNum)}</span>}
-              </div>
-            </div>
             <div className="col-span-2 rounded-xl border border-border px-3.5 py-3 text-[12.5px] flex flex-wrap gap-x-5 gap-y-1">
+              <span><span className="text-muted">Project total</span> <span className="font-mono font-semibold">{fmtMoney(projTotalNum)}</span></span>
               {priorAmt > 0 && (
                 <span><span className="text-muted">Paid before this app</span> <span className="font-mono font-semibold">{fmtMoney(priorAmt)}</span></span>
               )}
               <span><span className="text-muted">Invoiced here</span> <span className="font-mono font-semibold">{fmtMoney(billedBefore)}</span></span>
               <span><span className="text-muted">Left to invoice</span> <span className="font-mono font-semibold">{fmtMoney(remainingBefore)}</span></span>
               {projTotalNum > 0 && remainingBefore <= 0 && <span className="text-pos font-semibold">Fully billed already.</span>}
+              <span className="w-full text-[11.5px] text-muted">
+                {projId ? (
+                  <>To change the total or what was paid earlier, <Link href={`/clients/${projId}`} className="font-semibold text-accent hover:underline">edit the client</Link>.</>
+                ) : (
+                  'Pick a project to fill in the total.'
+                )}
+              </span>
               {projTotalNum > 0 && totals.total > remainingBefore + 0.005 && remainingBefore > 0 && <span className="text-warn font-semibold">This is more than what is left of the project.</span>}
             </div>
             <div className="col-span-2 flex flex-wrap items-end gap-2">

@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-11-28T07:23:25.254Z",
+        "reason": "agent: InvoiceSheet.tsx comment says the invoice deliberately copies the Buildify quote look, which uses Inter; pre-existing"
+      }
+    ]
+  }
+}

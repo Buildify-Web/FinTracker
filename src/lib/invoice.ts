@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { query, queryOne } from './db';
-import { EMPTY_PROFILE, computeTotals, type InvoiceDoc, type InvoiceProfile } from './invoiceTypes';
+import { NEXT_DATE_SQL } from './subscriptionSql';
+import { EMPTY_PROFILE, computeTotals, type InvoiceDoc, type InvoiceProfile, type InvoiceSubscription } from './invoiceTypes';
 
 export const newShareToken = () => randomBytes(18).toString('base64url');
 
@@ -24,7 +25,9 @@ export async function nextInvoiceNumber(): Promise<string> {
 const DOC_SQL = `SELECT iv.id, iv.number, iv.amount, iv.issue_date, iv.due_date, iv.status, iv.paid_date, iv.share_token,
     iv.items, iv.discount, iv.advance_paid, iv.advance_date, iv.terms_label, iv.payment_terms, iv.terms, iv.bill_to,
     iv.project_total, iv.part_label, pr.prior_paid,
-    (SELECT COALESCE(SUM(o.amount + o.advance_paid), 0) FROM invoices o WHERE o.project_id = iv.project_id AND o.id <> iv.id AND o.status != 'void' AND o.created_at < iv.created_at) AS prior_billed,
+    (SELECT COALESCE(SUM(o.amount + o.advance_paid), 0) FROM invoices o WHERE o.project_id = iv.project_id AND o.id <> iv.id AND o.status != 'void' AND o.subscription_id IS NULL AND o.created_at < iv.created_at) AS prior_billed,
+    (SELECT json_agg(json_build_object('name', s.name, 'amount', s.amount, 'frequency', s.frequency, 'next_date', ${NEXT_DATE_SQL}) ORDER BY s.created_at)
+       FROM subscriptions s WHERE s.project_id = iv.project_id AND s.active AND iv.subscription_id IS NULL) AS subscriptions,
     iv.client_id, iv.project_id, cl.name AS client_name, pr.service_line AS project_name,
     GREATEST(0, (current_date - iv.due_date))::int AS days_overdue
   FROM invoices iv
@@ -60,10 +63,19 @@ function toDoc(r: any): InvoiceDoc {
     part_label: r.part_label ?? '',
     prior_billed: parseFloat(r.prior_billed ?? 0),
     prior_paid: parseFloat(r.prior_paid ?? 0),
+    subscriptions: r.subscriptions ?? [],
     client_id: r.client_id,
     project_id: r.project_id,
     hasItems: Array.isArray(r.items) && r.items.length > 0
   };
+}
+
+// Active subscriptions per project id, for the invoice builder's preview.
+export async function getProjectSubscriptions(): Promise<Record<string, InvoiceSubscription[]>> {
+  const rows = await query<InvoiceSubscription & { project_id: string }>(`SELECT s.project_id, s.name, s.amount, s.frequency, ${NEXT_DATE_SQL} AS next_date FROM subscriptions s WHERE s.active ORDER BY s.created_at`);
+  const out: Record<string, InvoiceSubscription[]> = {};
+  for (const { project_id, ...r } of rows) (out[project_id] ??= []).push({ ...r, amount: Number(r.amount) });
+  return out;
 }
 
 export async function getInvoiceDoc(id: string): Promise<InvoiceDoc | null> {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { emailConfigured, appUrl } from '@/lib/email';
 import { sendInvoiceMail } from '@/lib/invoiceMail';
+import { runSubscriptions } from '@/lib/subscriptions';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,6 +13,8 @@ export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
   if (!secret) return NextResponse.json({ error: 'CRON_SECRET is not set.' }, { status: 503 });
   if (req.headers.get('authorization') !== `Bearer ${secret}`) return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+  // Subscription invoices are created even if email is not set up; they are sent once it is.
+  const subscriptions = await runSubscriptions(appUrl());
   if (!emailConfigured()) return NextResponse.json({ error: 'Email is not set up.' }, { status: 503 });
   const baseUrl = appUrl();
   if (!baseUrl) return NextResponse.json({ error: 'APP_URL is not set, so reminder links would have no address.' }, { status: 503 });
@@ -31,5 +34,5 @@ export async function GET(req: NextRequest) {
     if (res.ok) sent++;
     else failed.push({ id, error: res.error });
   }
-  return NextResponse.json({ checked: due.length, sent, failed });
+  return NextResponse.json({ subscriptions, checked: due.length, sent, failed });
 }

@@ -5,6 +5,7 @@ import { Card, Kpi, Table, Chip } from '@/components/ui';
 import { fmtINR, fmtCompactINR, fmtDate } from '@/lib/format';
 import EditProject from '../EditProject';
 import AddBill from '../AddBill';
+import { AddSubscription, StopSubscription } from '../Subscriptions';
 import DetailChart from './DetailChart';
 
 export const dynamic = 'force-dynamic';
@@ -41,10 +42,22 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
   if (!d) notFound();
   const { project: p } = d;
 
+  // Cancelled invoices stay listed below but count for nothing.
+  const live = d.invoices.filter((i) => i.status !== 'void');
+  // The total fee is the project budget plus every subscription invoice raised so far.
+  const subInvoices = live.filter((i) => i.subscription_id);
+  const subBilled = r(subInvoices.reduce((s, i) => s + i.total, 0));
+  const totalFee = r(p.budget + subBilled);
+  const netPayable = r(Math.max(0, totalFee - p.prior_paid));
+  const projectBilled = r(live.filter((i) => !i.subscription_id).reduce((s, i) => s + i.total, 0));
+  const activeSubs = d.subscriptions.filter((s) => s.active);
+  const perMonth = r(activeSubs.filter((s) => s.frequency === 'monthly').reduce((s, x) => s + x.amount, 0));
+  const perYear = r(activeSubs.filter((s) => s.frequency === 'yearly').reduce((s, x) => s + x.amount, 0));
+  const feeParts = subBilled > 0 ? `${fmtINR(p.budget)} project + ${fmtINR(subBilled)} subscriptions` : `${fmtINR(p.budget)} budget`;
   // Same rules as the margin on the client card: only paid invoices are revenue; only direct costs and team time are cost.
   const collected = r(d.invoices.filter((i) => i.status === 'paid').reduce((s, i) => s + i.balance, 0));
-  const outstanding = r(d.invoices.filter((i) => i.status !== 'paid').reduce((s, i) => s + i.balance, 0));
-  const billed = r(d.invoices.reduce((s, i) => s + i.total, 0));
+  const outstanding = r(live.filter((i) => i.status !== 'paid').reduce((s, i) => s + i.balance, 0));
+  const billed = r(live.reduce((s, i) => s + i.total, 0));
   const directCost = r(d.costs.reduce((s, c) => s + c.amount, 0));
   const teamCost = r(d.team.reduce((s, t) => s + t.cost, 0));
   const cost = r(directCost + teamCost);
@@ -98,8 +111,14 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
-        <Kpi label="Budget" value={fmtCompactINR(p.budget)} />
-        <Kpi label="Billed" value={fmtCompactINR(billed)} trend={p.budget ? `${Math.round(((billed + p.prior_paid) / p.budget) * 100)}% of budget${p.prior_paid > 0 ? ' incl. earlier' : ''}` : undefined} trendDir="flat" />
+        {p.prior_paid > 0 && totalFee > 0 ? (
+          <Kpi label="Net payable" value={fmtINR(netPayable)} trend={`${feeParts} − ${fmtINR(p.prior_paid)} paid earlier`} trendDir="flat" />
+        ) : subBilled > 0 ? (
+          <Kpi label="Total fee" value={fmtINR(totalFee)} trend={feeParts} trendDir="flat" />
+        ) : (
+          <Kpi label="Budget" value={fmtCompactINR(p.budget)} />
+        )}
+        <Kpi label="Billed" value={fmtCompactINR(billed)} trend={p.budget ? `${Math.round(((projectBilled + p.prior_paid) / p.budget) * 100)}% of budget${p.prior_paid > 0 ? ' incl. earlier' : ''}` : undefined} trendDir="flat" />
         <Kpi label="Collected" value={fmtCompactINR(collected)} tone={collected > 0 ? 'pos' : undefined} />
         <Kpi label="To collect" value={fmtCompactINR(outstanding)} tone={outstanding > 0 ? 'neg' : 'pos'} />
         <Kpi label="Cost" value={fmtCompactINR(cost)} tone={cost > 0 ? 'neg' : undefined} />
@@ -165,6 +184,15 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
                   </dd>
                 </>
               )}
+              {p.prior_paid > 0 && totalFee > 0 && (
+                <>
+                  <dt className="text-muted">Net payable</dt>
+                  <dd className="font-medium">
+                    {fmtINR(netPayable)}
+                    <span className="block text-[11.5px] font-normal text-muted">{feeParts} − {fmtINR(p.prior_paid)} paid before this app</span>
+                  </dd>
+                </>
+              )}
               <dt className="text-muted">Project dates</dt>
               <dd className="font-medium">{p.start_date ? `${fmtDate(p.start_date)} → ${p.end_date ? fmtDate(p.end_date) : 'ongoing'}` : <span className="font-normal text-muted">—</span>}</dd>
             </dl>
@@ -172,19 +200,38 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
         </div>
       </div>
 
-      <Card title="Invoices" sub={`${d.invoices.length} · ${fmtINR(billed)} billed · ${fmtINR(collected)} collected`}>
+      <Card
+        title="Subscriptions"
+        sub={activeSubs.length ? [perMonth > 0 && `${fmtINR(perMonth)} a month`, perYear > 0 && `${fmtINR(perYear)} a year`, `${fmtINR(subBilled)} invoiced so far`].filter(Boolean).join(' · ') : 'Monthly or yearly fees, invoiced and emailed automatically'}
+        action={<AddSubscription projectId={p.id} />}
+      >
+        <Table
+          empty="No subscriptions for this client."
+          head={['Name', 'Billed', 'Next invoice', 'Amount', '']}
+          rows={d.subscriptions.map((s) => [
+            <span key="n" className="font-semibold">{s.name}</span>,
+            s.frequency === 'yearly' ? 'Yearly' : 'Monthly',
+            s.active ? fmtDate(s.next_date) : <Chip key="d" kind="info">Stopped</Chip>,
+            <span key="a" className="font-semibold">{fmtINR(s.amount)}</span>,
+            s.active ? <StopSubscription key="x" id={s.id} name={s.name} /> : null
+          ])}
+        />
+      </Card>
+
+      <Card title="Invoices" sub={`${live.length} · ${fmtINR(billed)} billed · ${fmtINR(collected)} collected`}>
         <Table
           empty="No invoices for this client yet."
           head={['Invoice', 'Issued', 'Due', 'Status', 'Amount']}
           rows={d.invoices.map((i) => [
             <Link key="n" href={`/receivables/${i.id}`} className="font-semibold text-accent hover:underline">
               {i.number}
+              {i.subscription_id && <span className="ml-2 text-[11px] font-normal text-muted">Subscription</span>}
               {i.part_label && <span className="ml-2 text-[11px] font-normal text-muted">{i.part_label}</span>}
             </Link>,
             fmtDate(i.issue_date),
             fmtDate(i.due_date),
-            i.status === 'paid' ? <Chip key="s" kind="paid">Paid</Chip> : <Chip key="s" kind="overdue">{i.days_overdue > 0 ? `${i.days_overdue} days late` : 'Unpaid'}</Chip>,
-            <span key="a" className={`font-semibold ${i.status === 'paid' ? 'text-pos' : 'text-neg'}`}>{fmtINR(i.balance)}</span>
+            i.status === 'void' ? <Chip key="s" kind="info">Cancelled</Chip> : i.status === 'paid' ? <Chip key="s" kind="paid">Paid</Chip> : <Chip key="s" kind="overdue">{i.days_overdue > 0 ? `${i.days_overdue} days late` : 'Unpaid'}</Chip>,
+            <span key="a" className={`font-semibold ${i.status === 'void' ? 'text-muted line-through' : i.status === 'paid' ? 'text-pos' : 'text-neg'}`}>{fmtINR(i.balance)}</span>
           ])}
         />
       </Card>

@@ -36,6 +36,8 @@ export const EMPTY_PROFILE: InvoiceProfile = {
   default_terms: ''
 };
 
+export type InvoiceSubscription = { name: string; amount: number; frequency: 'monthly' | 'yearly'; next_date: string };
+
 export type InvoiceDoc = {
   id: string;
   number: string;
@@ -62,6 +64,8 @@ export type InvoiceDoc = {
   prior_billed: number;
   /** Paid on this project before this app (outside the books). */
   prior_paid: number;
+  /** The project's active subscriptions, listed apart from the project's total. */
+  subscriptions: InvoiceSubscription[];
   client_id: string | null;
   project_id: string | null;
   hasItems: boolean;

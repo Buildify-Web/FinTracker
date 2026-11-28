@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { MoreHorizontal, Pencil, CheckCircle2, Trash2, Undo2, ListChecks } from 'lucide-react';
+import { MoreHorizontal, Pencil, CheckCircle2, Trash2, Undo2, ListChecks, Ban } from 'lucide-react';
 import NewEntryModal, { type EntryTab } from './NewEntryModal';
 import BillDetails from './BillDetails';
 import { Button } from './ui/button';
@@ -25,12 +25,13 @@ export default function EntryActions({
   canMarkPaid?: boolean;
 }) {
   const router = useRouter();
-  const [dialog, setDialog] = useState<'edit' | 'paid' | 'delete' | 'details' | null>(null);
+  const [dialog, setDialog] = useState<'edit' | 'paid' | 'delete' | 'details' | 'cancel' | null>(null);
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const base = `/api/${kind}s/${record.id}`;
   const paid = record.status === 'paid';
+  const cancelled = record.status === 'void';
 
   async function run(req: Promise<Response>) {
     setBusy(true);
@@ -62,7 +63,7 @@ export default function EntryActions({
               <ListChecks size={15} className="text-accent" /> {paid ? 'Details' : 'Details & part payment'}
             </DropdownMenuItem>
           )}
-          {canMarkPaid && !paid && (
+          {canMarkPaid && !paid && !cancelled && (
             <DropdownMenuItem onSelect={() => setDialog('paid')}>
               <CheckCircle2 size={15} className="text-pos" /> Mark as paid
             </DropdownMenuItem>
@@ -72,10 +73,17 @@ export default function EntryActions({
               <Undo2 size={15} className="text-muted" /> Send back to Categorize
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem onSelect={() => setDialog('edit')}>
-            <Pencil size={15} className="text-muted" /> Edit
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
+          {!cancelled && (
+            <DropdownMenuItem onSelect={() => setDialog('edit')}>
+              <Pencil size={15} className="text-muted" /> Edit
+            </DropdownMenuItem>
+          )}
+          {kind === 'invoice' && !paid && !cancelled && (
+            <DropdownMenuItem onSelect={() => setDialog('cancel')}>
+              <Ban size={15} className="text-muted" /> Cancel invoice
+            </DropdownMenuItem>
+          )}
+          {!cancelled && <DropdownMenuSeparator />}
           <DropdownMenuItem destructive onSelect={() => setDialog('delete')}>
             <Trash2 size={15} /> Delete
           </DropdownMenuItem>
@@ -119,6 +127,24 @@ export default function EntryActions({
             </Button>
             <Button onClick={markPaid} disabled={busy || !accountId}>
               {busy ? 'Saving…' : 'Confirm'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dialog === 'cancel'} onOpenChange={(o) => !o && setDialog(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Cancel this invoice?</DialogTitle>
+            <DialogDescription>It stays on record, marked Cancelled. It is no longer owed, reminders stop and the client&apos;s link stops working. This can&apos;t be undone.</DialogDescription>
+          </DialogHeader>
+          {error && <div className="text-neg text-sm">{error}</div>}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialog(null)}>
+              Keep it
+            </Button>
+            <Button variant="destructive" onClick={() => run(fetch(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'cancel' }) }))} disabled={busy}>
+              {busy ? 'Cancelling…' : 'Cancel invoice'}
             </Button>
           </DialogFooter>
         </DialogContent>

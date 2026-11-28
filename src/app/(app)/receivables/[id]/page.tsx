@@ -17,6 +17,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
   if (!doc) notFound();
   const [token, profile, accounts, mail] = await Promise.all([doc.share_token ?? ensureShareToken(id), getInvoiceProfile(), getAccounts(), getMailState(id)]);
   const paid = doc.status === 'paid';
+  const cancelled = doc.status === 'void';
 
   return (
     <>
@@ -27,7 +28,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
           </Link>
           <div className="flex items-center gap-2.5 mt-1">
             <h2 className="font-display text-lg font-semibold">{doc.number}</h2>
-            {paid ? <Chip kind="paid">Paid</Chip> : doc.days_overdue > 0 ? <Chip kind="overdue">{doc.days_overdue} days late</Chip> : <Chip kind="due">Not due yet</Chip>}
+            {cancelled ? <Chip kind="info">Cancelled</Chip> : paid ? <Chip kind="paid">Paid</Chip> : doc.days_overdue > 0 ? <Chip kind="overdue">{doc.days_overdue} days late</Chip> : <Chip kind="due">Not due yet</Chip>}
           </div>
           <p className="text-[13px] text-muted mt-0.5">{doc.bill_to.name}</p>
         </div>
@@ -38,7 +39,7 @@ export default async function InvoiceDetailPage({ params }: { params: Promise<{ 
           canMarkPaid
         />
       </div>
-      <ShareActions id={doc.id} token={token} paid={paid} number={doc.number} clientEmail={doc.bill_to.email ?? ''} emailReady={emailConfigured()} mail={mail} />
+      {!cancelled && <ShareActions id={doc.id} token={token} paid={paid} number={doc.number} clientEmail={doc.bill_to.email ?? ''} emailReady={emailConfigured()} mail={mail} />}
       <InvoiceSheet v={doc} profile={profile} />
     </>
   );

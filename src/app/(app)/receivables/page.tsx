@@ -21,7 +21,7 @@ export default async function ReceivablesPage() {
   const withAvg = invoices.map((iv) => ({ ...iv, avgDays: iv.client_id ? (avgDaysByClient.get(iv.client_id) ?? null) : null }));
 
   const accountList = accounts.map((a) => ({ id: a.id, name: a.name }));
-  const unpaid = invoices.filter((i) => i.status !== 'paid');
+  const unpaid = invoices.filter((i) => i.status !== 'paid' && i.status !== 'void');
   const owed = unpaid.reduce((s, i) => s + parseFloat(i.amount), 0);
   const late = unpaid.filter((i) => i.days_overdue > 0);
 
@@ -51,7 +51,9 @@ export default async function ReceivablesPage() {
               {iv.avgDays != null && <span className="block text-[11px] text-muted">usually pays in {iv.avgDays} days</span>}
             </span>,
             fmtDate(iv.due_date),
-            iv.status === 'paid' ? (
+            iv.status === 'void' ? (
+              <Chip key="s" kind="info">Cancelled</Chip>
+            ) : iv.status === 'paid' ? (
               <Chip key="s" kind="paid">Paid</Chip>
             ) : iv.days_overdue > 0 ? (
               <Chip key="s" kind="overdue">{iv.days_overdue} days late</Chip>

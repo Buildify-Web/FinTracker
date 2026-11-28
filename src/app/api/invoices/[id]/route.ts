@@ -19,6 +19,16 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (tx) await query('UPDATE transactions SET reviewed = false, client_id = NULL WHERE id = $1', [tx]);
     return NextResponse.json({ ok: true });
   }
+  // Cancelling keeps the invoice on record but it is no longer owed, and can't be paid, edited or sent. Final.
+  if (body.action === 'cancel') {
+    const row = await query(`UPDATE invoices SET status = 'void' WHERE id = $1 AND status <> 'paid' RETURNING id`, [id]);
+    if (!row.length) return NextResponse.json({ error: 'Only an unpaid invoice can be cancelled.' }, { status: 400 });
+    return NextResponse.json({ ok: true });
+  }
+  const state = await queryOne<{ status: string }>('SELECT status FROM invoices WHERE id = $1', [id]);
+  if (state?.status === 'void' && ['update_document', 'update', 'mark_paid', 'set_reminders_paused'].includes(body.action)) {
+    return NextResponse.json({ error: 'This invoice is cancelled.' }, { status: 400 });
+  }
   // Edit an invoice made in the invoice maker (line items, bill-to, terms). A paid one is locked.
   if (body.action === 'update_document') {
     const cur = await queryOne<{ status: string; paid_transaction_id: string | null }>('SELECT status, paid_transaction_id FROM invoices WHERE id = $1', [id]);

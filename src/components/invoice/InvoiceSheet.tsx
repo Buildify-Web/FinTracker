@@ -1,4 +1,4 @@
-import { computeTotals, type BillTo, type InvoiceItem, type InvoiceProfile } from '@/lib/invoiceTypes';
+import { computeTotals, type BillTo, type InvoiceItem, type InvoiceProfile, type InvoiceSubscription } from '@/lib/invoiceTypes';
 import { fmtDate, fmtMoney } from '@/lib/format';
 import CopyButton from './CopyButton';
 import FitPages from './FitPages';
@@ -25,6 +25,7 @@ export type InvoiceView = {
   part_label?: string;
   prior_billed?: number;
   prior_paid?: number;
+  subscriptions?: InvoiceSubscription[];
 };
 
 const TOTAL_PAGES = 2;
@@ -109,16 +110,18 @@ const CSS = `
 `;
 
 function stateOf(v: InvoiceView, balance: number) {
+  if (v.status === 'void') return 'Cancelled';
   if (v.status === 'paid') return 'Paid';
   if (v.days_overdue > 0) return `${v.days_overdue} day${v.days_overdue === 1 ? '' : 's'} overdue`;
   return balance > 0 ? 'Payment due' : 'Paid';
 }
 
-function Page({ n, right, cover, paid, className, children, profile }: { n: number; right: string; cover?: boolean; paid?: boolean; className?: string; children: React.ReactNode; profile: InvoiceProfile }) {
+function Page({ n, right, cover, paid, cancelled, className, children, profile }: { n: number; right: string; cover?: boolean; paid?: boolean; cancelled?: boolean; className?: string; children: React.ReactNode; profile: InvoiceProfile }) {
   const contact = [profile.phone, profile.email].filter(Boolean).join('  |  ');
   return (
     <div className={`inv-page${className ? ` ${className}` : ''}`}>
       {paid && <div className="inv-wm" aria-hidden>PAID</div>}
+      {cancelled && <div className="inv-wm" style={{ color: 'rgba(220,38,38,.16)', borderColor: 'rgba(220,38,38,.16)', fontSize: '64pt' }} aria-hidden>CANCELLED</div>}
       <div className={`inv-head${cover ? ' cover' : ''}`}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img className="inv-logo" src="/logo-wordmark.png" alt={profile.business_name || 'Buildify'} />
@@ -155,12 +158,13 @@ function Block({ label, name, rows }: { label: string; name: string; rows: (stri
 export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: InvoiceProfile }) {
   const t = computeTotals(v.items, v.discount, v.advance_paid);
   const paid = v.status === 'paid';
+  const cancelled = v.status === 'void';
   const b = v.bill_to;
   const state = stateOf(v, t.balance);
   const subject = v.project_name || v.items[0]?.description || 'Services';
   const biz = profile.business_name || 'Buildify';
   const upi =
-    profile.upi_id && !paid
+    profile.upi_id && !paid && !cancelled
       ? `upi://pay?pa=${encodeURIComponent(profile.upi_id)}&pn=${encodeURIComponent(biz)}&am=${t.balance.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Invoice ${v.number}`)}`
       : null;
   const bankRows: [string, string][] = [
@@ -183,7 +187,7 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
       <style>{CSS}</style>
       <FitPages>
         {/* PAGE 1: THE INVOICE */}
-        <Page n={1} right={`Invoice ${v.number || ''}`} paid={paid} className="pg1" profile={profile}>
+        <Page n={1} right={`Invoice ${v.number || ''}`} paid={paid} cancelled={cancelled} className="pg1" profile={profile}>
           <div className="inv-label">Invoice for</div>
           <div className="inv-t1">{b.name || '—'}</div>
           <div className="inv-s1">
@@ -214,8 +218,8 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
           <div className="inv-pkg" style={{ marginTop: '5mm' }}>
             <div className="inv-pkg-n">Invoice Details</div>
             <div className="inv-pkg-p">
-              {paid ? 'Paid' : fmtMoney(t.balance)}
-              <small>{paid ? 'No balance due' : 'Balance due'}</small>
+              {cancelled ? 'Cancelled' : paid ? 'Paid' : fmtMoney(t.balance)}
+              <small>{cancelled || paid ? 'No balance due' : 'Balance due'}</small>
             </div>
           </div>
           <table className="inv-tbl" style={{ marginBottom: '3mm' }}>
@@ -267,11 +271,11 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
             )}
             <div className="inv-tot grand">
               <div>{paid ? 'Balance' : 'Balance Due'}</div>
-              <div className="v">{fmtMoney(paid ? 0 : t.balance)}</div>
+              <div className="v">{fmtMoney(paid || cancelled ? 0 : t.balance)}</div>
             </div>
           </div>
 
-          <div className="inv-grid2">
+          {!cancelled && <div className="inv-grid2">
             <div className="inv-box">
               <div className="inv-box-l">{paid ? 'Payment receipt' : 'Payments'}</div>
               {t.advance > 0 && (
@@ -330,11 +334,11 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
                 )}
               </div>
             )}
-          </div>
+          </div>}
         </Page>
 
         {/* PAGE 2: TERMS + SIGNATURES */}
-        <Page n={2} right="Terms & Conditions" paid={paid} profile={profile}>
+        <Page n={2} right="Terms & Conditions" paid={paid} cancelled={cancelled} profile={profile}>
           {part && (
             <>
               <div className="inv-sec">Project Payment Schedule</div>
@@ -347,6 +351,12 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
                   <div className="inv-tot">
                     <div>Paid earlier ({Math.round((earlier / projTotal) * 1000) / 10}%, before this system)</div>
                     <div className="v">{fmtMoney(earlier)}</div>
+                  </div>
+                )}
+                {earlier > 0 && (
+                  <div className="inv-tot">
+                    <div>Net payable</div>
+                    <div className="v">{fmtMoney(Math.max(0, projTotal - earlier))}</div>
                   </div>
                 )}
                 <div className="inv-tot">
@@ -363,6 +373,23 @@ export default function InvoiceSheet({ v, profile }: { v: InvoiceView; profile: 
                   <div>Left to invoice after this</div>
                   <div className="v">{fmtMoney(afterThis)}</div>
                 </div>
+              </div>
+            </>
+          )}
+          {!!v.subscriptions?.length && (
+            <>
+              <div className="inv-sec">Subscriptions (billed separately)</div>
+              <div style={{ marginBottom: '6mm' }}>
+                {v.subscriptions.map((s, n) => (
+                  <div className="inv-tot" key={n}>
+                    <div>
+                      {s.name} — {s.frequency === 'yearly' ? 'Yearly' : 'Monthly'}, next invoice {fmtDate(s.next_date)}
+                    </div>
+                    <div className="v">
+                      {fmtMoney(s.amount)} / {s.frequency === 'yearly' ? 'year' : 'month'}
+                    </div>
+                  </div>
+                ))}
               </div>
             </>
           )}
